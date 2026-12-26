@@ -42,6 +42,7 @@ You <──> Antigravity (Gemini: Architecture, Planning, Review)
 - **Automatic Lock Release (`thread/unsubscribe`)**: Immediately unlocks each thread when a turn finishes so you can open it in Codex App right away to inspect tool logs or take over manually.
 - **Bidirectional Sync**: Use `codex_list_projects`, `codex_list_threads`, and `codex_read_thread` to discover projects from Codex App's sidebar and pull updates back into Antigravity after chatting directly in Codex App.
 - **Guided Interactive Onboarding**: Just say **`Start codex-bridge mode`** (or **`启动 codex-bridge 模式`**) in any Antigravity chat — Gemini automatically lists your Codex App projects and prompts you to choose the workspace, new vs. existing thread, and sandbox/approval policy.
+- **Interactive Server-Request Relay & MCP Call Tracking**: Surfaces command/file/permissions approvals, MCP server elicitations (`mcpServer/elicitation/request`, including `openai/form` prompts such as Codex Computer Use app authorization), and `item/tool/requestUserInput` questions in `pending_approvals`, and summarizes `mcpToolCall` executions (stripping large base64 images/audio) in both turn outputs and `codex_read_thread`.
 - **Plan-First Workflow**: Includes a bundled skill ([`skills/codex-delegate/SKILL.md`](./skills/codex-delegate/SKILL.md)) and rule ([`rules/AGENTS.md`](./rules/AGENTS.md)) keeping Gemini focused on planning and review while delegating code edits, tests, and debugging to Codex.
 
 ---
@@ -102,13 +103,13 @@ Gemini will automatically:
 | :--- | :--- |
 | `codex_list_projects` | Read registered Codex App sidebar projects (`name` → `root_paths`) from `~/.codex/.codex-global-state.sqlite` (read-only). |
 | `codex_list_threads` | List recent non-archived Codex threads (optionally filtered by `cwd` including subdirectories, or `search_term`). |
-| `codex_read_thread` | Read recent turns (prompts, replies, commands, file changes) from any local Codex thread for bidirectional context sync. |
+| `codex_read_thread` | Read recent turns (prompts, replies, commands, file changes, MCP/Computer Use tool calls) from any local Codex thread for bidirectional context sync. |
 | `codex_start_task` | Create a new persistent Codex thread, set its sidebar `title`, run a turn (sync or async), and release the writer lock on completion. |
 | `codex_continue_task` | Resume an existing `thread_id` for iterative fixes, tests, or debugging, then release the writer lock. |
 | `codex_get_task_status` | Poll or wait for an async / timed-out Codex turn and inspect any pending approval requests. |
 | `codex_steer_task` | Send mid-turn course corrections to a running Codex turn (`turn/steer`). |
 | `codex_interrupt_task` | Interrupt a running Codex turn (`turn/interrupt`) and release the thread lock. |
-| `codex_respond_approval` | Approve or deny a pending command/file-change approval request when `approval_policy` is `on-request` or `untrusted`. |
+| `codex_respond_approval` | Respond to pending approvals (`commandExecution` / `fileChange` / `permissions`), MCP server elicitations (`mcpServer/elicitation/request`), or tool user-input prompts (`item/tool/requestUserInput`), with optional `wait_seconds`. |
 
 ---
 

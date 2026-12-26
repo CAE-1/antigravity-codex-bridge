@@ -34,4 +34,5 @@ When the user is building, modifying, testing, or debugging code in a project wo
 
 - For non-trivial tasks, align on the plan with the user before dispatching `codex_start_task`.
 - Include concrete file paths, constraints, and verification/test commands in the prompt sent to Codex.
-- After Codex finishes, summarize the `thread_id`, modified files, test results, and any remaining risks clearly in Antigravity so the user has full visibility in both Antigravity and Codex App.
+- If Codex pauses with `pending_approvals` (command/file/permissions approval, MCP elicitation such as Computer Use permission prompts, or `item/tool/requestUserInput` questions), surface the request to the user and relay their decision/answers back via `codex_respond_approval`.
+- After Codex finishes, summarize the `thread_id`, modified files, test results (and any `mcp_tool_calls`), and remaining risks clearly in Antigravity so the user has full visibility in both Antigravity and Codex App.

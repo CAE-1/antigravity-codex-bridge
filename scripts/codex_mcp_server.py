@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 SERVER_NAME = "codex-bridge-server"
-SERVER_VERSION = "0.2.1"
+SERVER_VERSION = "0.2.2"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 FALLBACK_DEFAULT_SANDBOX = "workspace-write"
@@ -85,6 +85,190 @@ def truncate(text: Any, limit: int = 2000) -> str:
     if len(s) <= limit:
         return s
     return s[:limit] + f"\n... [truncated {len(s) - limit} chars]"
+
+
+def classify_server_request(method: str) -> Optional[str]:
+    if method in {
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "item/permissions/requestApproval",
+        "applyPatchApproval",
+        "execCommandApproval",
+    }:
+        return "approval"
+    if method == "mcpServer/elicitation/request":
+        return "mcp_elicitation"
+    if method == "item/tool/requestUserInput":
+        return "user_input"
+    return None
+
+
+def _normalize_user_input_answers(answers: Dict[str, Any]) -> Dict[str, Dict[str, List[str]]]:
+    if not isinstance(answers, dict):
+        raise ValueError("`answers` must be an object mapping question_id to answer(s).")
+    normalized: Dict[str, Dict[str, List[str]]] = {}
+    for qid, raw_val in answers.items():
+        key = str(qid)
+        if isinstance(raw_val, dict) and isinstance(raw_val.get("answers"), list):
+            vals = [str(v) for v in raw_val["answers"]]
+        elif isinstance(raw_val, list):
+            vals = [str(v) for v in raw_val]
+        elif raw_val is None:
+            vals = []
+        else:
+            vals = [str(raw_val)]
+        normalized[key] = {"answers": vals}
+    return normalized
+
+
+def build_server_request_response(
+    method: str,
+    params: Dict[str, Any],
+    decision: Optional[str] = None,
+    content: Any = None,
+    answers: Optional[Dict[str, Any]] = None,
+    meta: Any = None,
+    permissions: Optional[Dict[str, Any]] = None,
+    scope: Optional[str] = None,
+) -> Dict[str, Any]:
+    if method in {
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+    }:
+        if decision not in {"accept", "acceptForSession", "decline", "cancel"}:
+            raise ValueError(
+                f"`decision` for `{method}` must be one of accept, acceptForSession, decline, cancel."
+            )
+        return {"decision": decision}
+
+    if method in {"execCommandApproval", "applyPatchApproval"}:
+        v1_map: Dict[str, Any] = {
+            "accept": "approved",
+            "acceptForSession": "approved_for_session",
+            "decline": {"denied": {"rejection": "Declined via Antigravity bridge"}},
+            "cancel": "abort",
+            "approved": "approved",
+            "approved_for_session": "approved_for_session",
+            "approved_mcp_policy_amendment": "approved_mcp_policy_amendment",
+            "abort": "abort",
+        }
+        if decision not in v1_map:
+            raise ValueError(
+                f"`decision` for `{method}` must be one of accept, acceptForSession, decline, cancel."
+            )
+        return {"decision": v1_map[decision]}
+
+    if method == "item/permissions/requestApproval":
+        if permissions is not None:
+            eff_perms = permissions
+        elif decision in {"accept", "acceptForSession"}:
+            eff_perms = params.get("permissions") or {}
+        elif decision in {"decline", "cancel"}:
+            eff_perms = {}
+        else:
+            raise ValueError(
+                "For `item/permissions/requestApproval`, provide `decision` (accept/acceptForSession/decline/cancel) or explicit `permissions`."
+            )
+        eff_scope = scope or ("session" if decision == "acceptForSession" else "turn")
+        if eff_scope not in {"turn", "session"}:
+            raise ValueError("`scope` must be 'turn' or 'session'.")
+        return {"permissions": eff_perms, "scope": eff_scope}
+
+    if method == "mcpServer/elicitation/request":
+        action_map = {
+            "accept": "accept",
+            "acceptForSession": "accept",
+            "decline": "decline",
+            "cancel": "cancel",
+        }
+        if decision not in action_map:
+            raise ValueError(
+                "`decision` for `mcpServer/elicitation/request` must be one of accept, acceptForSession, decline, cancel."
+            )
+        action = action_map[decision]
+        mode = params.get("mode")
+        if action == "accept":
+            if content is not None:
+                eff_content = content
+            elif mode == "url":
+                eff_content = None
+            else:
+                eff_content = {}
+        else:
+            eff_content = None
+        out: Dict[str, Any] = {"action": action, "content": eff_content}
+        if meta is not None:
+            out["_meta"] = meta
+        return out
+
+    if method == "item/tool/requestUserInput":
+        if answers is not None:
+            return {"answers": _normalize_user_input_answers(answers)}
+        if decision in {"decline", "cancel"}:
+            return {"answers": {}}
+        raise ValueError(
+            "For `item/tool/requestUserInput`, provide `answers` mapping each question `id` to string/list answers (or `decision='cancel'`/`'decline'`)."
+        )
+
+    raise ValueError(f"Unsupported server request method: {method}")
+
+
+def summarize_mcp_tool_call(item: Dict[str, Any], output_limit: int = 800) -> Dict[str, Any]:
+    raw_args = item.get("arguments")
+    if isinstance(raw_args, (dict, list)):
+        args_str = truncate(json.dumps(raw_args, ensure_ascii=False), 400)
+    else:
+        args_str = truncate(raw_args, 400)
+
+    out_parts: List[str] = []
+    result = item.get("result")
+    if isinstance(result, dict):
+        content_list = result.get("content")
+        if isinstance(content_list, list):
+            for block in content_list:
+                if not isinstance(block, dict):
+                    out_parts.append(str(block))
+                    continue
+                btype = block.get("type")
+                if btype in {"text", "input_text", "output_text"} and block.get("text"):
+                    out_parts.append(str(block["text"]))
+                elif btype in {"image", "input_image"}:
+                    mime = block.get("mimeType") or "image"
+                    out_parts.append(f"[{mime} omitted]")
+                elif btype in {"audio", "input_audio"}:
+                    mime = block.get("mimeType") or "audio"
+                    out_parts.append(f"[{mime} omitted]")
+                elif btype == "resource":
+                    res = block.get("resource") or {}
+                    uri = res.get("uri") if isinstance(res, dict) else None
+                    out_parts.append(f"[resource: {uri or 'embedded'}]")
+                elif btype:
+                    out_parts.append(f"[{btype}]")
+        if not out_parts and result.get("structuredContent") is not None:
+            out_parts.append(
+                json.dumps(result["structuredContent"], ensure_ascii=False)
+            )
+
+    err = item.get("error")
+    err_msg: Optional[str] = None
+    if isinstance(err, dict):
+        err_msg = err.get("message") or json.dumps(err, ensure_ascii=False)
+    elif err is not None:
+        err_msg = str(err)
+
+    summary: Dict[str, Any] = {
+        "server": item.get("server"),
+        "tool": item.get("tool"),
+        "status": item.get("status"),
+        "arguments": args_str,
+    }
+    if item.get("durationMs") is not None:
+        summary["duration_ms"] = item.get("durationMs")
+    if out_parts:
+        summary["output"] = truncate("\n".join(out_parts), output_limit)
+    if err_msg:
+        summary["error"] = truncate(err_msg, 500)
+    return summary
 
 
 def normalize_cwd(cwd: str) -> str:
@@ -154,6 +338,7 @@ class TurnTracker:
         self.agent_messages: List[str] = []
         self.commands: List[Dict[str, Any]] = []
         self.file_changes: List[Dict[str, Any]] = []
+        self.mcp_tool_calls: List[Dict[str, Any]] = []
         self.errors: List[Any] = []
         self.turn_error: Any = None
         self.duration_ms: Optional[int] = None
@@ -204,6 +389,8 @@ class TurnTracker:
                     "changes": summarized,
                 }
             )
+        elif itype == "mcpToolCall":
+            self.mcp_tool_calls.append(summarize_mcp_tool_call(item, output_limit=800))
 
     def final_message(self) -> str:
         if self.agent_messages:
@@ -225,6 +412,7 @@ class TurnTracker:
             "final_message": truncate(self.final_message(), 12000),
             "file_changes": self.file_changes,
             "commands": self.commands[-20:],
+            "mcp_tool_calls": self.mcp_tool_calls[-20:],
         }
         if self.duration_ms is not None:
             out["duration_ms"] = self.duration_ms
@@ -302,7 +490,14 @@ class CodexAppServerClient:
                         "name": client_name,
                         "title": "Antigravity Codex Bridge",
                         "version": SERVER_VERSION,
-                    }
+                    },
+                    "capabilities": {
+                        "experimentalApi": True,
+                        "extensions": {
+                            "openai/form": {},
+                        },
+                        "mcpServerOpenaiFormElicitation": True,
+                    },
                 },
                 timeout=30.0,
             )
@@ -322,6 +517,7 @@ class CodexAppServerClient:
         proc = self._proc
         self._proc = None
         self._initialized = False
+        self._pending_approvals.clear()
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
@@ -414,6 +610,7 @@ class CodexAppServerClient:
                 for fut in list(self._pending_rpc.values()):
                     fut.set_error(err_msg)
                 self._pending_rpc.clear()
+                self._pending_approvals.clear()
                 for tracker in self._turns.values():
                     if not tracker.completed:
                         tracker.status = "failed"
@@ -449,20 +646,15 @@ class CodexAppServerClient:
     def _handle_server_request(
         self, req_id: Any, method: str, params: Dict[str, Any]
     ) -> None:
-        approval_methods = {
-            "item/commandExecution/requestApproval",
-            "item/fileChange/requestApproval",
-            "item/permissions/requestApproval",
-            "applyPatchApproval",
-            "execCommandApproval",
-        }
-        if method in approval_methods:
+        kind = classify_server_request(method)
+        if kind is not None:
             thread_id = params.get("threadId") or params.get("conversationId") or ""
             key = str(req_id)
             with self._state_lock:
                 self._pending_approvals[key] = {
                     "request_id": key,
                     "raw_id": req_id,
+                    "kind": kind,
                     "method": method,
                     "thread_id": thread_id,
                     "params": params,
@@ -487,6 +679,14 @@ class CodexAppServerClient:
             log_err(f"Failed replying to unsupported server request {method}: {exc}")
 
     def _handle_notification(self, method: str, params: Dict[str, Any]) -> None:
+        if method == "serverRequest/resolved":
+            req_id = params.get("requestId")
+            if req_id is not None:
+                with self._state_lock:
+                    self._pending_approvals.pop(str(req_id), None)
+                    self._cond.notify_all()
+            return
+
         thread_id = params.get("threadId")
         if not thread_id:
             return
@@ -541,13 +741,31 @@ class CodexAppServerClient:
     def _pending_approvals_for_thread_locked(self, thread_id: str) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for entry in self._pending_approvals.values():
-            if not thread_id or entry["thread_id"] == thread_id:
+            if not thread_id or not entry["thread_id"] or entry["thread_id"] == thread_id:
+                kind = entry.get("kind") or "approval"
+                if kind == "mcp_elicitation":
+                    hint = (
+                        "Call codex_respond_approval with request_id, decision "
+                        "(accept/decline/cancel), and optional content matching params.requestedSchema."
+                    )
+                elif kind == "user_input":
+                    hint = (
+                        "Call codex_respond_approval with request_id and answers "
+                        "(mapping each params.questions[].id to a string or list of strings)."
+                    )
+                else:
+                    hint = (
+                        "Call codex_respond_approval with request_id and decision "
+                        "(accept/acceptForSession/decline/cancel)."
+                    )
                 out.append(
                     {
                         "request_id": entry["request_id"],
+                        "kind": kind,
                         "method": entry["method"],
                         "thread_id": entry["thread_id"],
                         "params": entry["params"],
+                        "response_hint": hint,
                     }
                 )
         return out
@@ -876,26 +1094,66 @@ class CodexAppServerClient:
             summary["codex_app_unlocked"] = unlocked
         return summary
 
-    def respond_approval(self, request_id: str, decision: str) -> Dict[str, Any]:
+    def respond_approval(
+        self,
+        request_id: str,
+        decision: Optional[str] = None,
+        content: Any = None,
+        answers: Optional[Dict[str, Any]] = None,
+        meta: Any = None,
+        permissions: Optional[Dict[str, Any]] = None,
+        scope: Optional[str] = None,
+        wait_seconds: int = 0,
+    ) -> Dict[str, Any]:
+        key = str(request_id)
         with self._state_lock:
-            entry = self._pending_approvals.pop(str(request_id), None)
+            entry = self._pending_approvals.get(key)
         if entry is None:
-            raise ValueError(f"No pending approval found for request_id={request_id}")
+            raise ValueError(f"No pending request found for request_id={request_id}")
+
+        wire_result = build_server_request_response(
+            method=entry["method"],
+            params=entry["params"],
+            decision=decision,
+            content=content,
+            answers=answers,
+            meta=meta,
+            permissions=permissions,
+            scope=scope,
+        )
+
+        with self._state_lock:
+            entry = self._pending_approvals.pop(key, None)
+        if entry is None:
+            raise ValueError(f"Pending request already resolved for request_id={request_id}")
 
         self._send_raw(
             {
                 "jsonrpc": "2.0",
                 "id": entry["raw_id"],
-                "result": {"decision": decision},
+                "result": wire_result,
             }
         )
-        return {
-            "request_id": str(request_id),
+        out: Dict[str, Any] = {
+            "request_id": key,
+            "kind": entry.get("kind") or "approval",
             "thread_id": entry["thread_id"],
             "method": entry["method"],
-            "decision": decision,
+            "response": wire_result,
             "status": "sent",
         }
+        if decision is not None:
+            out["decision"] = decision
+
+        clamped_wait = max(0, min(int(wait_seconds or 0), 300))
+        if clamped_wait > 0 and entry["thread_id"]:
+            with self._state_lock:
+                tracked = entry["thread_id"] in self._turns
+            if tracked:
+                out["turn_status"] = self.wait_for_turn(
+                    entry["thread_id"], float(clamped_wait)
+                )
+        return out
 
     def list_projects(self, name: Optional[str] = None) -> Dict[str, Any]:
         codex_home = self._codex_home or os.environ.get(
@@ -1008,6 +1266,7 @@ class CodexAppServerClient:
             agent_texts: List[str] = []
             cmds: List[Dict[str, Any]] = []
             files: List[Any] = []
+            mcp_calls: List[Dict[str, Any]] = []
             for item in turn.get("items") or []:
                 if not isinstance(item, dict):
                     continue
@@ -1031,6 +1290,8 @@ class CodexAppServerClient:
                     )
                 elif itype == "fileChange":
                     files.append(item.get("changes"))
+                elif itype == "mcpToolCall":
+                    mcp_calls.append(summarize_mcp_tool_call(item, output_limit=600))
             formatted_turns.append(
                 {
                     "turn_id": turn.get("id"),
@@ -1039,6 +1300,7 @@ class CodexAppServerClient:
                     "agent": truncate("\n\n".join(agent_texts), 4000),
                     "commands": cmds[-10:],
                     "file_changes": files,
+                    "mcp_tool_calls": mcp_calls[-15:],
                     "error": turn.get("error"),
                 }
             )
@@ -1207,7 +1469,12 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "codex_respond_approval",
         "description": (
-            "Respond to a pending Codex approval request when approval_policy is on-request/untrusted."
+            "Respond to a pending Codex server request surfaced in `pending_approvals`: "
+            "(1) command/file/permissions approvals (pass `decision`), "
+            "(2) MCP server elicitations such as Computer Use app permission prompts "
+            "(`mcpServer/elicitation/request`: pass `decision` and optional `content` / `meta`), or "
+            "(3) tool user-input questions (`item/tool/requestUserInput`: pass `answers` mapping question IDs to answers). "
+            "Optionally pass `wait_seconds` (1-300) to wait for the turn to resume and report updated status."
         ),
         "inputSchema": {
             "type": "object",
@@ -1216,9 +1483,34 @@ TOOLS: List[Dict[str, Any]] = [
                 "decision": {
                     "type": "string",
                     "enum": ["accept", "acceptForSession", "decline", "cancel"],
+                    "description": "Approval or elicitation decision (required for approval & mcp_elicitation; optional cancel/decline for user_input).",
+                },
+                "content": {
+                    "description": "Optional structured form payload for `mcpServer/elicitation/request` when decision is accept (matching params.requestedSchema).",
+                },
+                "answers": {
+                    "type": "object",
+                    "description": "For `item/tool/requestUserInput`: object mapping each question `id` to a string, array of strings, or `{answers: [...]}`.",
+                },
+                "meta": {
+                    "type": "object",
+                    "description": "Optional `_meta` object for `mcpServer/elicitation/request` form-mode actions.",
+                },
+                "permissions": {
+                    "type": "object",
+                    "description": "Optional explicit GrantedPermissionProfile override for `item/permissions/requestApproval`.",
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["turn", "session"],
+                    "description": "Optional grant scope for `item/permissions/requestApproval`.",
+                },
+                "wait_seconds": {
+                    "type": "integer",
+                    "description": "Optional seconds (0-300, default 0) to wait for turn progress/completion after sending the response.",
                 },
             },
-            "required": ["request_id", "decision"],
+            "required": ["request_id"],
         },
     },
     {
@@ -1269,8 +1561,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "codex_read_thread",
         "description": (
-            "Read recent turns (user prompts, Codex replies, commands, file changes) from any "
-            "local Codex thread so Antigravity can sync context after you chat directly in Codex App."
+            "Read recent turns (user prompts, Codex replies, commands, file changes, MCP/Computer Use tool calls) "
+            "from any local Codex thread so Antigravity can sync context after you chat directly in Codex App."
         ),
         "inputSchema": {
             "type": "object",
@@ -1356,7 +1648,13 @@ class McpStdioServer:
         if name == "codex_respond_approval":
             return self.client.respond_approval(
                 request_id=args["request_id"],
-                decision=args["decision"],
+                decision=args.get("decision"),
+                content=args.get("content"),
+                answers=args.get("answers"),
+                meta=args.get("meta"),
+                permissions=args.get("permissions"),
+                scope=args.get("scope"),
+                wait_seconds=int(args.get("wait_seconds", 0)),
             )
         if name == "codex_list_projects":
             return self.client.list_projects(name=args.get("name"))

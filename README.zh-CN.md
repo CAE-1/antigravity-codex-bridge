@@ -41,6 +41,7 @@
 - **Codex App 原生可见**：直连本地 `codex app-server --stdio`，共享 `~/.codex`，并按真实项目 `cwd` 自动归入 Codex App 侧边栏。
 - **自动解锁，随时接管**：每轮 `turn/completed` 后自动调用 `thread/unsubscribe` 释放单写锁，你在 Codex App 里点开即可继续聊。
 - **双向同步**：支持 `codex_list_projects`、`codex_list_threads`（含子目录聚合）、`codex_read_thread`，你在 Codex App 里聊完一轮后回到 Antigravity，Gemini 可以直接读取进展并继续规划。
+- **交互式请求转发与 MCP 调用摘要**：支持接管并转发命令/文件/权限审批、MCP Server 表单/权限确认（`mcpServer/elicitation/request`，含 `openai/form` 如 Codex Computer Use 应用授权弹窗）以及 `item/tool/requestUserInput` 工具提问；同时在任务结果与 `codex_read_thread` 中自动汇总 `mcpToolCall` 记录（自动省略 base64 图像/音频避免撑爆上下文）。
 - **一句口令自动引导**：在任意新对话说 **「启动 codex-bridge 模式」**，Gemini 会自动拉取你 Codex App 里的项目列表并弹窗引导补全：目标项目、新建还是衔接已有聊天、执行权限与任务目标。
 
 ---
@@ -95,13 +96,13 @@ Gemini 会自动：
 | :--- | :--- |
 | `codex_list_projects` | 只读读取 `~/.codex/.codex-global-state.sqlite`，列出 Codex App 侧边栏已注册的项目名与本地根目录。 |
 | `codex_list_threads` | 列出最近的 Codex 会话（支持按 `cwd` 含子目录过滤或关键词搜索）。 |
-| `codex_read_thread` | 读取任意 Codex 会话的近期轮次（提问、回复、命令输出、文件改动），实现双向同步。 |
+| `codex_read_thread` | 读取任意 Codex 会话的近期轮次（提问、回复、命令输出、文件改动、MCP/Computer Use 调用记录），实现双向同步。 |
 | `codex_start_task` | 创建持久化 Codex Thread、设置侧边栏标题、执行任务并在完成后释放写锁。 |
 | `codex_continue_task` | 基于已有 `thread_id` 继续追问、修 Bug、跑测试，并在完成后释放写锁。 |
 | `codex_get_task_status` | 查询/等待异步或超时的 Codex 任务状态及待审批请求。 |
 | `codex_steer_task` | 在 Codex 运行中途发送纠偏指令（`turn/steer`）。 |
 | `codex_interrupt_task` | 中断正在运行的 Codex 任务（`turn/interrupt`）并释放写锁。 |
-| `codex_respond_approval` | 在 `on-request` / `untrusted` 模式下响应 Codex 的审批请求。 |
+| `codex_respond_approval` | 响应待处理的命令/文件/权限审批、MCP 表单确认（`mcpServer/elicitation/request`）或工具提问（`item/tool/requestUserInput`），支持 `wait_seconds` 批准后继续等待结果。 |
 
 ---
 

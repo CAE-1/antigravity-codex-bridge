@@ -21,7 +21,7 @@ Use this workflow whenever the user activates `codex-bridge` mode or hands off a
 - `codex_get_task_status`: Check or wait on a long-running async/timed-out Codex turn, including any pending approval requests.
 - `codex_steer_task`: Send mid-turn course corrections to an actively running Codex turn.
 - `codex_interrupt_task`: Stop an active Codex turn and release the thread lock.
-- `codex_respond_approval`: Approve or deny a pending command/file-change approval request (when `approval_policy` is `"on-request"`).
+- `codex_respond_approval`: Respond to pending Codex server requests surfaced in `pending_approvals` — command/file/permissions approvals (`decision`), MCP server elicitations such as Computer Use permission prompts (`mcpServer/elicitation/request`: `decision` + optional `content`), or tool user-input questions (`item/tool/requestUserInput`: `answers`). Supports optional `wait_seconds` to resume waiting immediately.
 
 ## Phase 0: Interactive Intake (`启动 codex-bridge 模式` / `start codex-bridge mode`)
 
@@ -66,11 +66,16 @@ When the user says **"启动 codex-bridge 模式"** or **"start codex-bridge mod
    - Iterative follow-up or resumed thread -> call `codex_continue_task` with the same `thread_id`.
    - For very long builds/tests, pass `wait: false` (or handle a timeout gracefully) and poll with `codex_get_task_status`.
 
-3. **Review & Report Back in Antigravity**
-   - Inspect the returned summary (`final_message`, `file_changes`, `commands`, `status`).
+3. **Handle Pending Approvals / MCP Elicitations / User Input**
+   - If `codex_start_task`, `codex_continue_task`, or `codex_get_task_status` returns `status: "awaiting_approval"` with `pending_approvals`, inspect each item's `kind` (`approval`, `mcp_elicitation`, or `user_input`), `params`, and `response_hint`:
+     - Surface the requested permission, MCP form, or question to the user clearly (using `ask_question` when options are provided).
+     - Call `codex_respond_approval` with the matching `request_id` (`decision` + optional `content` for `mcp_elicitation`; `answers` for `user_input`; `wait_seconds: 60` to keep waiting), then poll with `codex_get_task_status` until `completed: true`.
+
+4. **Review & Report Back in Antigravity**
+   - Inspect the returned summary (`final_message`, `file_changes`, `commands`, `mcp_tool_calls`, `status`).
    - If tests failed or changes are incomplete, analyze the error and either discuss with the user or call `codex_continue_task` on the same `thread_id` to debug and fix.
    - Report a concise summary in Antigravity, including the `thread_id` and `title`, so the user knows which thread to inspect in Codex App.
 
-4. **Bidirectional Handoff with Codex App**
+5. **Bidirectional Handoff with Codex App**
    - Because the bridge calls `thread/unsubscribe` when each turn completes, the user can click straight into the thread in **Codex App** at any time to inspect tool outputs or chat directly with Codex.
    - When the user returns to Antigravity after working in Codex App, call `codex_read_thread(thread_id=...)` to sync what happened before planning the next step.
