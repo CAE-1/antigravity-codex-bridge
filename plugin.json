@@ -1,7 +1,7 @@
 {
   "name": "codex-bridge",
   "displayName": "Codex App-Server Bridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "CAE-1",
   "repository": "https://github.com/CAE-1/antigravity-codex-bridge",
   "description": "Delegate coding, testing, and debugging from Antigravity (Gemini planner) to local OpenAI Codex via codex app-server with guided onboarding and dual-app visibility in both Antigravity and Codex App.",

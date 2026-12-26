@@ -25,8 +25,52 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 SERVER_NAME = "codex-bridge-server"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.2.1"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+
+FALLBACK_DEFAULT_SANDBOX = "workspace-write"
+FALLBACK_DEFAULT_APPROVAL = "never"
+
+
+def sandbox_mode_to_turn_policy(mode: Optional[str]) -> Optional[Dict[str, Any]]:
+    if mode == "danger-full-access":
+        return {"type": "dangerFullAccess"}
+    if mode == "workspace-write":
+        return {"type": "workspaceWrite"}
+    if mode == "read-only":
+        return {"type": "readOnly"}
+    return None
+
+
+def load_plugin_env_defaults() -> Dict[str, str]:
+    """Read env defaults dynamically from sibling ../mcp_config.json so live edits take effect."""
+    cfg_path = os.path.abspath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mcp_config.json")
+    )
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        env_map = (
+            data.get("mcpServers", {})
+            .get(SERVER_NAME, {})
+            .get("env", {})
+        )
+        if isinstance(env_map, dict):
+            return {str(k): str(v) for k, v in env_map.items() if v is not None}
+    except Exception:
+        pass
+    return {}
+
+
+def get_default_setting(env_key: str, fallback: Optional[str] = None) -> Optional[str]:
+    plugin_env = load_plugin_env_defaults()
+    val = plugin_env.get(env_key, "").strip()
+    if val:
+        return val
+    val = os.environ.get(env_key, "").strip()
+    if val:
+        return val
+    return fallback
 
 
 def log_err(msg: str) -> None:
@@ -566,12 +610,16 @@ class CodexAppServerClient:
         if not os.path.isdir(abs_cwd):
             raise ValueError(f"cwd does not exist or is not a directory: {abs_cwd}")
 
-        eff_sandbox = sandbox or os.environ.get("CODEX_DEFAULT_SANDBOX", "workspace-write")
-        eff_approval = approval_policy or os.environ.get("CODEX_DEFAULT_APPROVAL", "never")
-        eff_model = model or os.environ.get("CODEX_DEFAULT_MODEL", "").strip() or None
-        eff_effort = effort or os.environ.get("CODEX_DEFAULT_EFFORT", "").strip() or None
-        eff_service_tier = (
-            service_tier or os.environ.get("CODEX_DEFAULT_SERVICE_TIER", "").strip() or None
+        eff_sandbox = sandbox or get_default_setting(
+            "CODEX_DEFAULT_SANDBOX", FALLBACK_DEFAULT_SANDBOX
+        )
+        eff_approval = approval_policy or get_default_setting(
+            "CODEX_DEFAULT_APPROVAL", FALLBACK_DEFAULT_APPROVAL
+        )
+        eff_model = model or get_default_setting("CODEX_DEFAULT_MODEL")
+        eff_effort = effort or get_default_setting("CODEX_DEFAULT_EFFORT")
+        eff_service_tier = service_tier or get_default_setting(
+            "CODEX_DEFAULT_SERVICE_TIER"
         )
 
         start_params: Dict[str, Any] = {
@@ -581,12 +629,18 @@ class CodexAppServerClient:
             "ephemeral": False,
             "threadSource": "user",
         }
+        thread_cfg: Dict[str, Any] = {}
+        if eff_sandbox:
+            thread_cfg["sandbox_mode"] = eff_sandbox
         if eff_model:
             start_params["model"] = eff_model
         if eff_service_tier:
             start_params["serviceTier"] = eff_service_tier
+            thread_cfg["service_tier"] = eff_service_tier
         if eff_effort:
-            start_params["config"] = {"model_reasoning_effort": eff_effort}
+            thread_cfg["model_reasoning_effort"] = eff_effort
+        if thread_cfg:
+            start_params["config"] = thread_cfg
 
         res = self.call("thread/start", start_params, timeout=30.0)
         thread = res.get("thread") or {}
@@ -614,6 +668,9 @@ class CodexAppServerClient:
             "input": [{"type": "text", "text": prompt}],
             "approvalPolicy": eff_approval,
         }
+        turn_sandbox_policy = sandbox_mode_to_turn_policy(eff_sandbox)
+        if turn_sandbox_policy:
+            turn_params["sandboxPolicy"] = turn_sandbox_policy
         if eff_model:
             turn_params["model"] = eff_model
         if eff_effort:
@@ -628,19 +685,36 @@ class CodexAppServerClient:
                 tracker.turn_id = turn_obj["id"]
 
         if not wait:
-            return {
+            out: Dict[str, Any] = {
                 "thread_id": thread_id,
                 "turn_id": tracker.turn_id,
                 "cwd": abs_cwd,
                 "title": title,
+                "sandbox": eff_sandbox,
+                "approval_policy": eff_approval,
                 "status": "inProgress",
                 "completed": False,
                 "codex_app_unlocked": False,
                 "note": "Turn started asynchronously. Call codex_get_task_status to monitor completion.",
             }
+            if eff_model:
+                out["model"] = eff_model
+            if eff_effort:
+                out["effort"] = eff_effort
+            if eff_service_tier:
+                out["service_tier"] = eff_service_tier
+            return out
 
         summary = self.wait_for_turn(thread_id, float(timeout_seconds))
         summary["cwd"] = abs_cwd
+        summary["sandbox"] = eff_sandbox
+        summary["approval_policy"] = eff_approval
+        if eff_model:
+            summary["model"] = eff_model
+        if eff_effort:
+            summary["effort"] = eff_effort
+        if eff_service_tier:
+            summary["service_tier"] = eff_service_tier
         if title:
             summary["title"] = title
         return summary
@@ -658,10 +732,16 @@ class CodexAppServerClient:
         wait: bool = True,
         timeout_seconds: int = 600,
     ) -> Dict[str, Any]:
-        eff_model = model or os.environ.get("CODEX_DEFAULT_MODEL", "").strip() or None
-        eff_effort = effort or os.environ.get("CODEX_DEFAULT_EFFORT", "").strip() or None
-        eff_service_tier = (
-            service_tier or os.environ.get("CODEX_DEFAULT_SERVICE_TIER", "").strip() or None
+        eff_sandbox = sandbox or get_default_setting(
+            "CODEX_DEFAULT_SANDBOX", FALLBACK_DEFAULT_SANDBOX
+        )
+        eff_approval = approval_policy or get_default_setting(
+            "CODEX_DEFAULT_APPROVAL", FALLBACK_DEFAULT_APPROVAL
+        )
+        eff_model = model or get_default_setting("CODEX_DEFAULT_MODEL")
+        eff_effort = effort or get_default_setting("CODEX_DEFAULT_EFFORT")
+        eff_service_tier = service_tier or get_default_setting(
+            "CODEX_DEFAULT_SERVICE_TIER"
         )
 
         resume_params: Dict[str, Any] = {"threadId": thread_id}
@@ -669,16 +749,22 @@ class CodexAppServerClient:
         if cwd:
             abs_cwd = normalize_cwd(cwd)
             resume_params["cwd"] = abs_cwd
-        if sandbox:
-            resume_params["sandbox"] = sandbox
-        if approval_policy:
-            resume_params["approvalPolicy"] = approval_policy
+        if eff_sandbox:
+            resume_params["sandbox"] = eff_sandbox
+        if eff_approval:
+            resume_params["approvalPolicy"] = eff_approval
+        resume_cfg: Dict[str, Any] = {}
+        if eff_sandbox:
+            resume_cfg["sandbox_mode"] = eff_sandbox
         if eff_model:
             resume_params["model"] = eff_model
         if eff_service_tier:
             resume_params["serviceTier"] = eff_service_tier
+            resume_cfg["service_tier"] = eff_service_tier
         if eff_effort:
-            resume_params["config"] = {"model_reasoning_effort": eff_effort}
+            resume_cfg["model_reasoning_effort"] = eff_effort
+        if resume_cfg:
+            resume_params["config"] = resume_cfg
 
         self.call("thread/resume", resume_params, timeout=30.0)
 
@@ -692,8 +778,11 @@ class CodexAppServerClient:
         }
         if abs_cwd:
             turn_params["cwd"] = abs_cwd
-        if approval_policy:
-            turn_params["approvalPolicy"] = approval_policy
+        if eff_approval:
+            turn_params["approvalPolicy"] = eff_approval
+        turn_sandbox_policy = sandbox_mode_to_turn_policy(eff_sandbox)
+        if turn_sandbox_policy:
+            turn_params["sandboxPolicy"] = turn_sandbox_policy
         if eff_model:
             turn_params["model"] = eff_model
         if eff_effort:
@@ -708,15 +797,33 @@ class CodexAppServerClient:
                 tracker.turn_id = turn_obj["id"]
 
         if not wait:
-            return {
+            out: Dict[str, Any] = {
                 "thread_id": thread_id,
                 "turn_id": tracker.turn_id,
+                "sandbox": eff_sandbox,
+                "approval_policy": eff_approval,
                 "status": "inProgress",
                 "completed": False,
                 "codex_app_unlocked": False,
             }
+            if eff_model:
+                out["model"] = eff_model
+            if eff_effort:
+                out["effort"] = eff_effort
+            if eff_service_tier:
+                out["service_tier"] = eff_service_tier
+            return out
 
-        return self.wait_for_turn(thread_id, float(timeout_seconds))
+        summary = self.wait_for_turn(thread_id, float(timeout_seconds))
+        summary["sandbox"] = eff_sandbox
+        summary["approval_policy"] = eff_approval
+        if eff_model:
+            summary["model"] = eff_model
+        if eff_effort:
+            summary["effort"] = eff_effort
+        if eff_service_tier:
+            summary["service_tier"] = eff_service_tier
+        return summary
 
     def get_task_status(self, thread_id: str, wait_seconds: int = 0) -> Dict[str, Any]:
         clamped_wait = max(0, min(int(wait_seconds), 300))

@@ -114,11 +114,13 @@ Gemini 会自动：
 | `CODEX_BIN` | *（自动探测）* | 手动指定 `codex` 二进制路径。 |
 | `CODEX_HOME` | `~/.codex` | 自定义 Codex 数据目录。 |
 | `CODEX_CLIENT_NAME` | `Codex Desktop` | `codex app-server` 握手时的 `clientInfo.name`。 |
-| `CODEX_DEFAULT_SANDBOX` | `workspace-write` | 默认沙箱模式（`workspace-write`、`read-only`、`danger-full-access`）。 |
+| `CODEX_DEFAULT_SANDBOX` | `workspace-write` | 默认沙箱模式（`workspace-write`、`read-only`、`danger-full-access`），同时作用于新建（`codex_start_task`）与续聊（`codex_continue_task`）线程及其 `turn/start` `sandboxPolicy`。 |
 | `CODEX_DEFAULT_APPROVAL` | `never` | 默认审批策略（`never`、`on-request`、`untrusted`）。 |
 | `CODEX_DEFAULT_MODEL` | *（继承 Codex 配置）* | 可选：覆盖默认 Codex 模型。 |
-| `CODEX_DEFAULT_EFFORT` | *（继承 Codex 配置）* | 可选：覆盖默认推理强度（如 `low` / `medium` / `high` / `xhigh`）。 |
+| `CODEX_DEFAULT_EFFORT` | *（继承 Codex 配置）* | 可选：覆盖默认推理强度（如 `low` / `medium` / `high` / `xhigh` / `max`）。 |
 | `CODEX_DEFAULT_SERVICE_TIER` | *（继承 Codex 配置）* | 可选：覆盖默认服务等级（如 `default` / `priority`）。 |
+
+> **提示（外网 / GitHub API / SSH 访问）**：默认的 `workspace-write` 沙盒会限制 Codex 的网络访问。如果你需要 Codex 调用 GitHub API / `gh` / `git push`、连接 SSH 或拉取依赖，可将 `mcp_config.json` 中的 `CODEX_DEFAULT_SANDBOX` 设为 `"danger-full-access"`（服务端会动态读取配置并自动应用到新旧会话）。
 
 ---
 

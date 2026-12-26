@@ -121,11 +121,13 @@ Configure optional environment variables under `mcpServers.codex-bridge-server.e
 | `CODEX_BIN` | *(auto-detected)* | Explicit path to the `codex` binary. |
 | `CODEX_HOME` | `~/.codex` | Override Codex home directory if customized. |
 | `CODEX_CLIENT_NAME` | `Codex Desktop` | `clientInfo.name` sent during `codex app-server` `initialize` handshake. |
-| `CODEX_DEFAULT_SANDBOX` | `workspace-write` | Default sandbox mode (`workspace-write`, `read-only`, `danger-full-access`). |
+| `CODEX_DEFAULT_SANDBOX` | `workspace-write` | Default sandbox mode (`workspace-write`, `read-only`, or `danger-full-access`). Applied consistently to both new (`codex_start_task`) and resumed (`codex_continue_task`) threads and turns (`sandboxPolicy`). |
 | `CODEX_DEFAULT_APPROVAL` | `never` | Default approval policy (`never`, `on-request`, `untrusted`). |
 | `CODEX_DEFAULT_MODEL` | *(Codex config default)* | Optional default Codex model override. |
-| `CODEX_DEFAULT_EFFORT` | *(Codex config default)* | Optional reasoning effort override (e.g. `low`, `medium`, `high`, `xhigh`). |
+| `CODEX_DEFAULT_EFFORT` | *(Codex config default)* | Optional reasoning effort override (e.g. `low`, `medium`, `high`, `xhigh`, `max`). |
 | `CODEX_DEFAULT_SERVICE_TIER` | *(Codex config default)* | Optional service tier override (e.g. `default`, `priority`). |
+
+> **Tip (Outbound Network / GitHub API / SSH Access)**: `workspace-write` restricts outbound network access inside Codex's sandbox. If you need Codex to call external APIs (such as GitHub API / `gh` / `git push`), run SSH commands, or install packages, set `"CODEX_DEFAULT_SANDBOX": "danger-full-access"` in `mcp_config.json` (changes are picked up automatically on subsequent calls without editing code).
 
 ---
 
